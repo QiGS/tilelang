@@ -1,5 +1,8 @@
 """Schedule units contracts."""
 
+import json
+import sys
+
 import pytest
 import tilelang.ascend.transform as ascend_transform
 import tilelang.ascend.transform.z3_scheduler as z3_scheduler
@@ -99,6 +102,42 @@ def test_auto_schedule_preserves_explicit_stage_dependencies():
     # Stage order is explicitly requested by this input. Other scheduling
     # choices are deliberately left unasserted.
     assert _direct_schedule_unit_stages(loop_unit.body.body) == [0, 1]
+
+
+def test_verbose_loop_schedule_records_constraints_and_buffer_versions(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    # The second task uses the buffer one stage later, requiring two versions.
+    _, versions, _ = z3_scheduler.z3_schedule_loop_python(
+        num_stages=2,
+        latencies=[1, 1],
+        iis=[1, 1],
+        resource_flags=[1, 1],
+        data_deps=[(1, 0, -1, 1)],
+        resource_deps=[(0, 1)],
+        owner_exclusion_deps=[],
+        pipe_order_deps=[(0, 1)],
+        stage_order_deps=[(0, 1)],
+        buffer_sizes=[64],
+        memory_groups=[[128, 0]],
+        recalculate_buffer_versions=False,
+        enable_offset=True,
+        manual_schedule=True,
+        manual_stages=[0, 1],
+        verbose=True,
+    )
+
+    (archive,) = tmp_path.glob("debug/schedule_*/schedule_info.json")
+    info = json.loads(archive.read_text())
+    assert info["enable_offset"] is True
+    assert info["manual_schedule"] is True
+    assert info["manual_stages"] == [0, 1]
+    assert info["pipe_order_dependencies"] == [[0, 1]]
+    assert info["stage_order_dependencies"] == [[0, 1]]
+    assert info["buffer_sizes"] == [64]
+    assert info["memory_groups"] == [[128, 0]]
+    assert info["recalculate_buffer_versions"] is False
+    assert info["buffer_versions"] == versions == [2]
 
 
 @pytest.mark.parametrize("block", [4, 8, 16])
