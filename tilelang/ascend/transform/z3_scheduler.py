@@ -10,6 +10,7 @@ import tvm_ffi
 import json
 import time
 from itertools import count
+from numbers import Integral
 from pathlib import Path
 
 # Try to import z3, but handle missing installation gracefully
@@ -273,6 +274,35 @@ def _period_lower_bound(num_stages, iis, data_deps, resource_deps):
     return bound
 
 
+def _validate_memory_groups(buffer_sizes: list[int], memory_groups: list[list[int]]) -> None:
+    """Check the storage constraints before solving or falling back to a sequential schedule."""
+    for i, size in enumerate(buffer_sizes):
+        if not isinstance(size, Integral) or isinstance(size, bool) or size < 0:
+            raise ValueError(f"buffer_sizes[{i}] must be a non-negative byte count, got {size!r}")
+
+    for group_id, group in enumerate(memory_groups):
+        if not group:
+            raise ValueError(f"memory_groups[{group_id}] is missing its capacity")
+        capacity, *members = group
+        if not isinstance(capacity, Integral) or isinstance(capacity, bool):
+            raise ValueError(f"memory_groups[{group_id}] requires an integer capacity, got {capacity!r}")
+        # As in AutoSchedule, fixed allocations can reuse storage downstream.
+        # Only groups with automatic buffers need a version of each to fit.
+        if not members:
+            continue
+        seen = set()
+        required = 0
+        for index in members:
+            if not isinstance(index, Integral) or isinstance(index, bool) or not 0 <= index < len(buffer_sizes):
+                raise ValueError(f"memory_groups[{group_id}] has invalid buffer index {index!r}, expected 0 <= index < {len(buffer_sizes)}")
+            if index in seen:
+                raise ValueError(f"memory_groups[{group_id}] has duplicate buffer index {index}")
+            seen.add(index)
+            required += int(buffer_sizes[index])
+        if required > capacity:
+            raise ValueError(f"memory_groups[{group_id}] has capacity {capacity} bytes but one version of each buffer requires {required}")
+
+
 def z3_schedule_loop_python(
     num_stages: int,
     latencies: list[int],
@@ -325,7 +355,8 @@ def z3_schedule_loop_python(
     buffer_sizes : list[int]
         Bytes occupied by one version of each automatic buffer.
     memory_groups : list[list[int]]
-        Capacity followed by member buffer indices for each memory scope.
+        Capacity followed by distinct buffer indices for each memory scope.
+        A buffer can belong to multiple scopes.
     stage_order_deps : list[tuple[int, int]] | None
         Stage-order constraints (u, w) requiring k_u <= k_w (same or earlier
         iteration-stage).
@@ -367,6 +398,7 @@ def z3_schedule_loop_python(
     # For small number of tasks, return trivial schedule
     if n < 1:
         raise RuntimeError("Z3 loop scheduling failed: n too small")
+    _validate_memory_groups(buffer_sizes, memory_groups)
 
     if stage_order_deps is None:
         stage_order_deps = []

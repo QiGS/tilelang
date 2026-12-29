@@ -210,6 +210,48 @@ def test_single_version_sibling_owners_preserve_dependency_kind(eligible, second
         assert int(versions[ub.data]) == 1
 
 
+def _schedule_with_memory_groups(sizes, groups):
+    return z3_scheduler.z3_schedule_loop_python(
+        num_stages=2,
+        latencies=[2],
+        iis=[1],
+        resource_flags=[1],
+        data_deps=[],
+        resource_deps=[],
+        owner_exclusion_deps=[],
+        pipe_order_deps=[],
+        buffer_sizes=sizes,
+        memory_groups=groups,
+    )
+
+
+@pytest.mark.parametrize(
+    "sizes, group, error",
+    [
+        ([-1], [10, 0], "buffer_sizes"),
+        ([6], [], "capacity"),
+        ([6], [10.5, 0], "integer capacity"),
+        ([6], [10, False], "buffer index"),
+        ([6], [10, -1], "buffer index"),
+        ([6], [10, 1], "buffer index"),
+        ([6], [10, 0, 0], "duplicate"),
+        ([6], [-1, 0], "capacity"),
+        ([6, 5], [10, 0, 1], "capacity"),
+    ],
+)
+def test_loop_schedule_rejects_invalid_memory_groups(sizes, group, error):
+    with pytest.raises(ValueError, match=error):
+        _schedule_with_memory_groups(sizes, [group])
+
+
+def test_loop_schedule_allows_shared_members_and_fixed_only_groups():
+    # Buffer 0 spans AIV pools and buffer 1 has a symbolic size, reported as
+    # zero. A fixed-only pool can have negative capacity before storage reuse.
+    _, versions, ii = _schedule_with_memory_groups([6, 0], [[6, 0], [12, 0], [0, 1], [-1]])
+    assert versions == [1, 1]
+    assert ii == 1
+
+
 @pytest.mark.parametrize(
     "fixed,size", [(False, 96), (True, 96), (False, 100)], ids=["inferred-fits", "fixed-fits", "inferred-exceeds-pool"]
 )
