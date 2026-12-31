@@ -69,3 +69,64 @@ def test_allocation_records_binding_without_a_consumer(leading):
     assert tuple(int(x) for x in sf.shape) == (*leading, 32, 2)
     bindings = [block.annotations["tl.l0_sf_bindings"] for block in nodes(main, tirx.SBlock) if "tl.l0_sf_bindings" in block.annotations]
     assert len(bindings) == 1 and bindings[0][sf.data].same_as(a.data)
+
+
+@pytest.mark.parametrize("group", [None, 2])
+@pytest.mark.parametrize(
+    "active_lanes",
+    [
+        1.5,
+        12.9,
+        True,
+        False,
+        tirx.IntImm("bool", 1),
+        tirx.FloatImm("float32", 3.7),
+        tirx.Var("n", "float32"),
+        tirx.Var("b", "bool"),
+        tirx.Var("v", "int32x8"),
+    ],
+)
+def test_vmi_create_mask_rejects_non_integer_or_vector_active_lanes(group, active_lanes):
+    with pytest.raises(TypeError, match="scalar integer"):
+
+        @T.prim_func
+        def _main():
+            with T.Kernel(1), T.SimdVF():
+                T.vmi.create_mask(active_lanes, size=8, group=group)
+
+
+@pytest.mark.parametrize("group", [None, 2])
+@pytest.mark.parametrize("active_lanes", [-1, tirx.IntImm("int32", -1)])
+def test_vmi_create_mask_rejects_negative_constant_active_lanes(group, active_lanes):
+    with pytest.raises(ValueError, match="non-negative"):
+
+        @T.prim_func
+        def _main():
+            with T.Kernel(1), T.SimdVF():
+                T.vmi.create_mask(active_lanes, size=8, group=group)
+
+
+@pytest.mark.parametrize("active_lanes", [5, tirx.IntImm("int32", 5)])
+def test_vmi_create_mask_rejects_grouped_active_lanes_above_group_size(active_lanes):
+    with pytest.raises(ValueError, match="group_size"):
+
+        @T.prim_func
+        def _main():
+            with T.Kernel(1), T.SimdVF():
+                T.vmi.create_mask(active_lanes, size=8, group=2)
+
+
+def test_vmi_create_mask_accepts_valid_scalar_integers():
+    @T.prim_func
+    def main(n: T.int32):
+        with T.Kernel(1), T.SimdVF():
+            T.evaluate(T.vmi.create_mask(0, size=8))
+            T.evaluate(T.vmi.create_mask(16, size=8))
+            T.evaluate(T.vmi.create_mask(4, size=8, group=2))
+            T.evaluate(T.vmi.create_mask(tirx.IntImm("int32", 4), size=8, group=2))
+            T.evaluate(T.vmi.create_mask(n, size=8))
+            T.evaluate(T.vmi.create_mask(n, size=8, group=2))
+
+    calls = [c for c in nodes(main, tirx.Call) if getattr(c.op, "name", None) == "tl.vmi.create_mask"]
+    assert len(calls) == 6
+    assert all(str(c.dtype) == "boolx8" for c in calls)

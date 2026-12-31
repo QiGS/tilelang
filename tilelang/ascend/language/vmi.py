@@ -298,7 +298,7 @@ def _normalize_compare_predicate(cmp, *, context: str):
 def _constant_int(value):
     if isinstance(value, int) and not isinstance(value, bool):
         return value
-    if isinstance(value, tirx.IntImm):
+    if isinstance(value, tirx.IntImm) and str(value.dtype) != "bool":
         return int(value.value)
     return None
 
@@ -1263,25 +1263,39 @@ def vscatter(value, destination, offsets, mask=None, *, pmode=None, loc=None, ip
     )
 
 
+def _validate_mask_active_lanes(active_lanes, *, context: str):
+    if isinstance(active_lanes, bool):
+        raise TypeError(f"{context} requires active_lanes to be a scalar integer, got bool")
+    if isinstance(active_lanes, int):
+        return active_lanes
+    if isinstance(active_lanes, tirx.PrimExpr) and _is_integer_scalar(active_lanes):
+        return _constant_int(active_lanes)
+    raise TypeError(f"{context} requires active_lanes to be a scalar integer, got {active_lanes!r}")
+
+
 @_scope_guarded
 def create_mask(active_lanes, *, size, group=None, loc=None, ip=None):
+    context = "T.vmi.create_mask(...)"
     if size is None:
-        raise TypeError("T.vmi.create_mask(...) requires size")
+        raise TypeError(f"{context} requires size")
+    mask_dtype = mask(size)
+    active_lanes_const = _validate_mask_active_lanes(active_lanes, context=context)
+    if active_lanes_const is not None and active_lanes_const < 0:
+        raise ValueError(f"{context} requires active_lanes to be non-negative, got {active_lanes_const}")
     if group is None:
-        return _call_vmi("create_mask", mask(size), active_lanes, size=size, loc=loc, ip=ip)
+        return _call_vmi("create_mask", mask_dtype, active_lanes, size=size, loc=loc, ip=ip)
     if isinstance(group, bool) or not isinstance(group, int):
-        raise TypeError("T.vmi.create_mask(...) requires group to be a positive Python integer")
+        raise TypeError(f"{context} requires group to be a positive Python integer")
     if group <= 0:
-        raise ValueError(f"T.vmi.create_mask(...) requires group to be positive, got {group!r}")
+        raise ValueError(f"{context} requires group to be positive, got {group!r}")
     if size % group != 0:
-        raise ValueError("T.vmi.create_mask(...) requires size to be divisible by group")
+        raise ValueError(f"{context} requires size to be divisible by group")
     group_size = size // group
-    active_lanes_const = _constant_int(active_lanes)
     if active_lanes_const is not None and active_lanes_const > group_size:
-        raise ValueError("T.vmi.create_mask(...) requires active_lanes to be <= the inferred group_size")
+        raise ValueError(f"{context} requires active_lanes to be <= the inferred group_size")
     return _call_vmi(
         "create_mask",
-        mask(size),
+        mask_dtype,
         active_lanes,
         group=group,
         size=size,
